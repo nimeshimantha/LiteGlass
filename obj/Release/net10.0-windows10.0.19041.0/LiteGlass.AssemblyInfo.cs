@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("LiteGlass")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Release")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+1b319bdb0d4abf95041152c297a2d98851c88660")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+2821581469a4b36e7ec6a0eb607226fc22563a9f")]
 [assembly: System.Reflection.AssemblyProductAttribute("LiteGlass")]
 [assembly: System.Reflection.AssemblyTitleAttribute("LiteGlass")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]

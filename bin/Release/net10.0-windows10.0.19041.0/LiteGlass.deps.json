@@ -8,7 +8,7 @@
     ".NETCoreApp,Version=v10.0": {
       "LiteGlass/1.0.0": {
         "dependencies": {
-          "Vortice.Direct2D1": "3.8.3",
+          "Vortice.Direct2D1": "3.9.0",
           "runtimepack.Microsoft.Windows.SDK.NET.Ref": "10.0.19041.87"
         },
         "runtime": {
@@ -48,20 +48,20 @@
           }
         }
       },
-      "Vortice.Direct2D1/3.8.3": {
+      "Vortice.Direct2D1/3.9.0": {
         "dependencies": {
           "SharpGen.Runtime": "2.4.2-beta",
-          "Vortice.DXGI": "3.8.3"
+          "Vortice.DXGI": "3.9.0"
         },
         "runtime": {
           "lib/net10.0/Vortice.Direct2D1.dll": {
-            "assemblyVersion": "3.8.3.0",
-            "fileVersion": "3.8.3.0",
+            "assemblyVersion": "3.9.0.0",
+            "fileVersion": "3.9.0.0",
             "localPath": "Vortice.Direct2D1.dll"
           }
         }
       },
-      "Vortice.DirectX/3.8.3": {
+      "Vortice.DirectX/3.9.0": {
         "dependencies": {
           "SharpGen.Runtime": "2.4.2-beta",
           "SharpGen.Runtime.COM": "2.4.2-beta",
@@ -69,21 +69,21 @@
         },
         "runtime": {
           "lib/net10.0/Vortice.DirectX.dll": {
-            "assemblyVersion": "3.8.3.0",
-            "fileVersion": "3.8.3.0",
+            "assemblyVersion": "3.9.0.0",
+            "fileVersion": "3.9.0.0",
             "localPath": "Vortice.DirectX.dll"
           }
         }
       },
-      "Vortice.DXGI/3.8.3": {
+      "Vortice.DXGI/3.9.0": {
         "dependencies": {
           "SharpGen.Runtime": "2.4.2-beta",
-          "Vortice.DirectX": "3.8.3"
+          "Vortice.DirectX": "3.9.0"
         },
         "runtime": {
           "lib/net10.0/Vortice.DXGI.dll": {
-            "assemblyVersion": "3.8.3.0",
-            "fileVersion": "3.8.3.0",
+            "assemblyVersion": "3.9.0.0",
+            "fileVersion": "3.9.0.0",
             "localPath": "Vortice.DXGI.dll"
           }
         }
@@ -124,26 +124,26 @@
       "path": "sharpgen.runtime.com/2.4.2-beta",
       "hashPath": "sharpgen.runtime.com.2.4.2-beta.nupkg.sha512"
     },
-    "Vortice.Direct2D1/3.8.3": {
+    "Vortice.Direct2D1/3.9.0": {
       "type": "package",
       "serviceable": true,
-      "sha512": "sha512-SDHEmNUT3A4P8yj+g7q3AnRZ9fvqOOe/EoWjsgkHlQ3C9Tkc51rTeZXC9bQPySli+/lFTui8vMs9tpWZqf+AwQ==",
-      "path": "vortice.direct2d1/3.8.3",
-      "hashPath": "vortice.direct2d1.3.8.3.nupkg.sha512"
+      "sha512": "sha512-FXHG8/aBYw9Au0w+dN6dwu3wx8HRAZeqlj/bYBi9+ucX9CiboB8jiC9biodAYUH7yGwQb1YKFJ3IQELuhun5IA==",
+      "path": "vortice.direct2d1/3.9.0",
+      "hashPath": "vortice.direct2d1.3.9.0.nupkg.sha512"
     },
-    "Vortice.DirectX/3.8.3": {
+    "Vortice.DirectX/3.9.0": {
       "type": "package",
       "serviceable": true,
-      "sha512": "sha512-nKwSavv0w5rDF7prSefqAVPDcTyqrfZxKFMVfttiXPfm62VdA/1d+b3PhCZpW4xO7jXczXDwjQdWgD1zGsvM8w==",
-      "path": "vortice.directx/3.8.3",
-      "hashPath": "vortice.directx.3.8.3.nupkg.sha512"
+      "sha512": "sha512-SPJGnYtCowOBZ1fapulKOkon6Q6mMfut52H86rSPiqCgao9m4rL5RLrvhzh0vlcXtJHaAT78KDB615zZNkFPpQ==",
+      "path": "vortice.directx/3.9.0",
+      "hashPath": "vortice.directx.3.9.0.nupkg.sha512"
     },
-    "Vortice.DXGI/3.8.3": {
+    "Vortice.DXGI/3.9.0": {
       "type": "package",
       "serviceable": true,
-      "sha512": "sha512-MbAUnTeQ6WD99ctAdrj5CQO2I7oaax0Kt2eVdWSUj0bYP9Ed0726+s7dIHe4+tqhpmINW/dcPt0mNtc72o+E0w==",
-      "path": "vortice.dxgi/3.8.3",
-      "hashPath": "vortice.dxgi.3.8.3.nupkg.sha512"
+      "sha512": "sha512-pbXmU1W/ta7SuKmLnGjrFCbhUSqLSZEFwpCblCWdb82b8OqVi38ndUYeyyOYT4ULdpoYx00gaxMmpo6zE0CLTA==",
+      "path": "vortice.dxgi/3.9.0",
+      "hashPath": "vortice.dxgi.3.9.0.nupkg.sha512"
     },
     "Vortice.Mathematics/2.1.0": {
       "type": "package",
