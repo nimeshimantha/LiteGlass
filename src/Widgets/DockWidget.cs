@@ -19,6 +19,7 @@ public sealed class DockWidget : IWidget
 
     public string Id => "dock";
     public Rect Bounds { get; set; }
+    public WidgetPlacement Placement { get; set; } = new();
 
     public DockWidget()
     {
@@ -74,7 +75,7 @@ public sealed class DockWidget : IWidget
         float w = Bounds.Width;
         float h = Bounds.Height;
 
-        gfx.DrawGlassCard(rt, w, h, 20f);
+        gfx.DrawGlassCard(rt, w, h, 20f, Placement.GlassBackground);
 
         using var whiteBrush = rt.CreateSolidColorBrush(new Color4(0.96f, 0.98f, 1f, 0.95f));
         using var mutedBrush = rt.CreateSolidColorBrush(new Color4(0.75f, 0.81f, 0.90f, 0.72f));
@@ -113,7 +114,7 @@ public sealed class DockWidget : IWidget
 
         // Right: Quick app launcher pills
         float appsStartX = driveAreaX + _drives.Count * (drivePillW + driveGap) + 8f;
-        List<DockAppEntry> apps = ConfigStore.Current.DockApps;
+        List<DockAppEntry> apps = ConfigStore.Current.PinnedApps;
         _appHitRects.Clear();
 
         if (apps.Count == 0)
@@ -149,7 +150,7 @@ public sealed class DockWidget : IWidget
             return false;
         }
 
-        List<DockAppEntry> apps = ConfigStore.Current.DockApps;
+        List<DockAppEntry> apps = ConfigStore.Current.PinnedApps;
         int count = Math.Min(_appHitRects.Count, apps.Count);
         for (int i = 0; i < count; i++)
         {

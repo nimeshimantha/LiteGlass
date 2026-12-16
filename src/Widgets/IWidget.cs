@@ -15,6 +15,7 @@ public interface IWidget
 {
     string Id { get; }
     Rect Bounds { get; set; }
+    WidgetPlacement Placement { get; set; }
 
     /// <summary>
     /// Updates widget state and returns true if a repaint is required.

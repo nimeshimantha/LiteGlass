@@ -18,6 +18,7 @@ public sealed class SystemWidget : IWidget
 
     public string Id => "system";
     public Rect Bounds { get; set; }
+    public WidgetPlacement Placement { get; set; } = new();
 
     public SystemWidget(HardwareTelemetry telemetry)
     {
@@ -53,7 +54,7 @@ public sealed class SystemWidget : IWidget
         float w = Bounds.Width;
         float h = Bounds.Height;
 
-        gfx.DrawGlassCard(rt, w, h, 18f);
+        gfx.DrawGlassCard(rt, w, h, 18f, Placement.GlassBackground);
 
         TelemetrySnapshot snap = _telemetry.Current;
         using var whiteBrush = rt.CreateSolidColorBrush(new Color4(0.95f, 0.97f, 1f, 0.94f));

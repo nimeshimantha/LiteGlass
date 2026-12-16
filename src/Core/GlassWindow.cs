@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using LiteGlass.Widgets;
@@ -8,29 +9,34 @@ namespace LiteGlass.Core;
 
 /// <summary>
 /// Raw Win32 composited window host with DWM Acrylic/Mica backdrop blur,
-/// Per-Monitor DPI awareness, event-driven Direct2D painting, and widget dragging.
+/// Per-Monitor DPI awareness, per-widget scaling, click-through ghost mode,
+/// Edit Mode gear badge, and event-driven Direct2D painting.
 /// </summary>
 public sealed unsafe partial class GlassWindow : IDisposable
 {
     private const string WindowClassName = "LiteGlassWidgetWnd";
 
     private const uint WS_POPUP = 0x80000000;
-    private const uint WS_VISIBLE = 0x10000000;
+    private const uint WS_EX_TRANSPARENT = 0x00000020;
     private const uint WS_EX_TOOLWINDOW = 0x00000080;
     private const uint WS_EX_NOACTIVATE = 0x08000000;
+    private const int GWL_EXSTYLE = -20;
 
     private const uint WM_DESTROY = 0x0002;
     private const uint WM_SIZE = 0x0005;
     private const uint WM_PAINT = 0x000F;
     private const uint WM_ERASEBKGND = 0x0014;
     private const uint WM_WINDOWPOSCHANGING = 0x0046;
+    private const uint WM_NCHITTEST = 0x0084;
     private const uint WM_DPICHANGED = 0x02E0;
     private const uint WM_MOUSEMOVE = 0x0200;
     private const uint WM_LBUTTONDOWN = 0x0201;
     private const uint WM_LBUTTONUP = 0x0202;
     private const uint WM_RBUTTONUP = 0x0205;
     private const uint WM_MBUTTONUP = 0x0208;
-    private const uint WM_MOUSELEAVE = 0x02A3;
+
+    private const nint HTTRANSPARENT = -1;
+    private const nint HTCLIENT = 1;
 
     private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
     private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
@@ -44,6 +50,7 @@ public sealed unsafe partial class GlassWindow : IDisposable
     private const uint SWP_NOMOVE = 0x0002;
     private const uint SWP_NOZORDER = 0x0004;
     private const uint SWP_NOACTIVATE = 0x0010;
+    private const uint SWP_FRAMECHANGED = 0x0020;
     private const int SW_SHOWNOACTIVATE = 4;
     private const int SW_HIDE = 0;
 
@@ -63,28 +70,37 @@ public sealed unsafe partial class GlassWindow : IDisposable
     private int _dragStartScreenY;
     private int _winStartX;
     private int _winStartY;
-    private bool _isVisible = true;
+    private bool _isVisible;
     private bool _disposed;
 
     public nint Handle { get; private set; }
     public IWidget Widget => _widget;
+    public WidgetPlacement Placement { get; }
     public bool IsVisible => _isVisible;
 
     public event Action<GlassWindow, float, float>? RightClicked;
+    public event Action<GlassWindow>? SettingsRequested;
     public event Action<GlassWindow>? PositionCommitted;
 
     public GlassWindow(RenderEngine renderEngine, IWidget widget, WidgetPlacement placement)
     {
         _renderEngine = renderEngine;
         _widget = widget;
+        Placement = placement;
+        _widget.Placement = placement;
 
         EnsureWindowClass();
 
-        _pixelWidth = Math.Max(80, placement.Width);
-        _pixelHeight = Math.Max(40, placement.Height);
+        float scale = Math.Clamp(placement.Scale <= 0f ? 1f : placement.Scale, 0.80f, 1.50f);
+        _pixelWidth = Math.Max(80, (int)MathF.Round(placement.Width * scale));
+        _pixelHeight = Math.Max(40, (int)MathF.Round(placement.Height * scale));
 
         uint style = WS_POPUP;
         uint exStyle = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+        if (placement.ClickThrough || ConfigStore.Current.ClickThrough)
+        {
+            exStyle |= WS_EX_TRANSPARENT;
+        }
 
         Handle = CreateWindowExW(
             exStyle,
@@ -109,23 +125,58 @@ public sealed unsafe partial class GlassWindow : IDisposable
 
         uint dpi = GetDpiForWindow(Handle);
         _dpiScale = dpi > 0 ? dpi / 96f : 1f;
-        UpdateLogicalBounds(placement.X, placement.Y, _pixelWidth, _pixelHeight);
+        UpdateLogicalBounds(placement.X, placement.Y);
 
-        ConfigureDwmGlass(ConfigStore.Current.BlurMode);
+        ApplyPreferences();
+        SetVisible(placement.Enabled);
+    }
 
-        if (ConfigStore.Current.DockToDesktop)
+    public void ApplyPreferences()
+    {
+        if (Handle == 0) return;
+
+        float scale = Math.Clamp(Placement.Scale <= 0f ? 1f : Placement.Scale, 0.80f, 1.50f);
+        int targetW = Math.Max(80, (int)MathF.Round(Placement.Width * scale * _dpiScale));
+        int targetH = Math.Max(40, (int)MathF.Round(Placement.Height * scale * _dpiScale));
+        if (targetW != _pixelWidth || targetH != _pixelHeight)
+        {
+            _pixelWidth = targetW;
+            _pixelHeight = targetH;
+            SetWindowPos(Handle, 0, Placement.X, Placement.Y, _pixelWidth, _pixelHeight, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            _renderTarget?.Resize(new SizeI(_pixelWidth, _pixelHeight));
+        }
+
+        UpdateLogicalBounds(Placement.X, Placement.Y);
+
+        bool clickThrough = Placement.ClickThrough || ConfigStore.Current.ClickThrough;
+        nint exStyle = GetWindowLongPtrW(Handle, GWL_EXSTYLE);
+        nint nextExStyle = clickThrough
+            ? exStyle | (nint)WS_EX_TRANSPARENT
+            : exStyle & ~(nint)WS_EX_TRANSPARENT;
+        if (nextExStyle != exStyle)
+        {
+            SetWindowLongPtrW(Handle, GWL_EXSTYLE, nextExStyle);
+            SetWindowPos(Handle, 0, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
+
+        ConfigureDwmGlass(Placement.GlassBackground ? ConfigStore.Current.GlassStyle : "None");
+
+        if (Placement.PinToDesktop && ConfigStore.Current.PinToDesktop)
         {
             DesktopHost.AttachToDesktop(Handle);
         }
+        else
+        {
+            DesktopHost.DetachFromDesktop(Handle);
+        }
 
-        SetVisible(placement.Visible);
+        Invalidate();
     }
 
     public void ConfigureDwmGlass(string blurMode)
     {
         if (Handle == 0) return;
 
-        // Extend frame across entire client area so D2D premultiplied alpha composites cleanly over DWM blur.
         var margins = new MARGINS { Left = -1, Right = -1, Top = -1, Bottom = -1 };
         DwmExtendFrameIntoClientArea(Handle, ref margins);
 
@@ -143,9 +194,8 @@ public sealed unsafe partial class GlassWindow : IDisposable
         };
 
         int hr = DwmSetWindowAttribute(Handle, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop, sizeof(int));
-        if (hr != 0 && backdrop != DWMSBT_NONE)
+        if (hr != 0)
         {
-            // Windows 10 fallback via SetWindowCompositionAttribute
             ApplyWin10AccentBlur(blurMode);
         }
 
@@ -156,14 +206,14 @@ public sealed unsafe partial class GlassWindow : IDisposable
     {
         var accent = new ACCENT_POLICY
         {
-            AccentState = blurMode.Equals("NONE", StringComparison.OrdinalIgnoreCase) ? 0 : 4, // ACCENT_ENABLE_ACRYLICBLURBEHIND
+            AccentState = blurMode.Equals("NONE", StringComparison.OrdinalIgnoreCase) ? 0 : 4,
             AccentFlags = 2,
             GradientColor = 0x26141820
         };
 
         var data = new WINDOWCOMPOSITIONATTRIBDATA
         {
-            Attribute = 19, // WCA_ACCENT_POLICY
+            Attribute = 19,
             Data = &accent,
             SizeOfData = sizeof(ACCENT_POLICY)
         };
@@ -179,7 +229,7 @@ public sealed unsafe partial class GlassWindow : IDisposable
         ShowWindow(Handle, visible ? SW_SHOWNOACTIVATE : SW_HIDE);
         if (visible)
         {
-            if (ConfigStore.Current.DockToDesktop)
+            if (Placement.PinToDesktop && ConfigStore.Current.PinToDesktop)
             {
                 DesktopHost.SendToDesktopBottom(Handle);
             }
@@ -187,13 +237,21 @@ public sealed unsafe partial class GlassWindow : IDisposable
         }
     }
 
-    public void MoveTo(int x, int y, int width, int height)
+    public void MoveTo(int x, int y, int baseWidth, int baseHeight)
     {
         if (Handle == 0) return;
-        _pixelWidth = Math.Max(80, width);
-        _pixelHeight = Math.Max(40, height);
+
+        Placement.X = x;
+        Placement.Y = y;
+        Placement.Width = baseWidth;
+        Placement.Height = baseHeight;
+
+        float scale = Math.Clamp(Placement.Scale <= 0f ? 1f : Placement.Scale, 0.80f, 1.50f);
+        _pixelWidth = Math.Max(80, (int)MathF.Round(baseWidth * scale * _dpiScale));
+        _pixelHeight = Math.Max(40, (int)MathF.Round(baseHeight * scale * _dpiScale));
+
         SetWindowPos(Handle, 0, x, y, _pixelWidth, _pixelHeight, SWP_NOZORDER | SWP_NOACTIVATE);
-        UpdateLogicalBounds(x, y, _pixelWidth, _pixelHeight);
+        UpdateLogicalBounds(x, y);
         _renderTarget?.Resize(new SizeI(_pixelWidth, _pixelHeight));
         Invalidate();
     }
@@ -206,10 +264,13 @@ public sealed unsafe partial class GlassWindow : IDisposable
         }
     }
 
-    private void UpdateLogicalBounds(int x, int y, int pixelW, int pixelH)
+    private void UpdateLogicalBounds(int x, int y)
     {
-        _widget.Bounds = new Rect(x, y, pixelW / _dpiScale, pixelH / _dpiScale);
+        // Widget always renders in its canonical unscaled DIP size; Direct2D Transform scales it cleanly.
+        _widget.Bounds = new Rect(x, y, Placement.Width, Placement.Height);
     }
+
+    private Rect GetGearHitRect() => new(Placement.Width - 26f, 6f, 20f, 20f);
 
     private void EnsureRenderTarget()
     {
@@ -235,17 +296,34 @@ public sealed unsafe partial class GlassWindow : IDisposable
             return;
         }
 
+        float scale = Math.Clamp(Placement.Scale <= 0f ? 1f : Placement.Scale, 0.80f, 1.50f);
         _renderTarget.BeginDraw();
         _renderTarget.Clear(new Color4(0f, 0f, 0f, 0f));
+        _renderTarget.Transform = Matrix3x2.CreateScale(scale);
 
         try
         {
             _widget.Render(_renderEngine, _renderTarget);
+
+            // Subtle Edit Mode outline + gear button when unlocked
+            if (!ConfigStore.Current.Locked && !Placement.ClickThrough && !ConfigStore.Current.ClickThrough)
+            {
+                Rect gear = GetGearHitRect();
+                _renderEngine.DrawPill(
+                    _renderTarget,
+                    gear,
+                    10f,
+                    new Color4(0.08f, 0.10f, 0.14f, 0.65f),
+                    new Color4(1f, 1f, 1f, 0.28f));
+
+                using var gearBrush = _renderTarget.CreateSolidColorBrush(new Color4(0.95f, 0.97f, 1f, 0.88f));
+                _renderTarget.DrawText("⚙", _renderEngine.CaptionFormat, new Rect(gear.X + 3.5f, gear.Y + 1f, gear.Width - 4f, gear.Height - 2f), gearBrush, DrawTextOptions.None);
+            }
         }
         finally
         {
+            _renderTarget.Transform = Matrix3x2.Identity;
             var hr = _renderTarget.EndDraw();
-            // D2DERR_RECREATE_TARGET (0x8899000C)
             if (hr.Code == unchecked((int)0x8899000C))
             {
                 _renderTarget.Dispose();
@@ -262,6 +340,11 @@ public sealed unsafe partial class GlassWindow : IDisposable
             case WM_ERASEBKGND:
                 return 1;
 
+            case WM_NCHITTEST:
+                return (Placement.ClickThrough || ConfigStore.Current.ClickThrough)
+                    ? HTTRANSPARENT
+                    : HTCLIENT;
+
             case WM_PAINT:
                 BeginPaint(hwnd, out PAINTSTRUCT ps);
                 RenderFrame();
@@ -273,7 +356,7 @@ public sealed unsafe partial class GlassWindow : IDisposable
                 _pixelHeight = Math.Max(1, (int)((lParam >> 16) & 0xFFFF));
                 if (GetWindowRect(hwnd, out RECT rect))
                 {
-                    UpdateLogicalBounds(rect.Left, rect.Top, _pixelWidth, _pixelHeight);
+                    UpdateLogicalBounds(rect.Left, rect.Top);
                 }
                 _renderTarget?.Resize(new SizeI(_pixelWidth, _pixelHeight));
                 return 0;
@@ -288,12 +371,14 @@ public sealed unsafe partial class GlassWindow : IDisposable
                 RECT* suggested = (RECT*)lParam;
                 if (suggested != null)
                 {
-                    MoveTo(suggested->Left, suggested->Top, suggested->Right - suggested->Left, suggested->Bottom - suggested->Top);
+                    Placement.X = suggested->Left;
+                    Placement.Y = suggested->Top;
+                    ApplyPreferences();
                 }
                 return 0;
 
             case WM_WINDOWPOSCHANGING:
-                if (ConfigStore.Current.DockToDesktop && !_isDragging)
+                if (Placement.PinToDesktop && ConfigStore.Current.PinToDesktop && !_isDragging)
                 {
                     WINDOWPOS* pos = (WINDOWPOS*)lParam;
                     if (pos != null)
@@ -304,28 +389,39 @@ public sealed unsafe partial class GlassWindow : IDisposable
                 return 0;
 
             case WM_LBUTTONDOWN:
-                if (!ConfigStore.Current.Locked)
                 {
-                    _isDragging = true;
-                    _dragMoved = false;
-                    GetCursorPos(out POINT pt);
-                    _dragStartScreenX = pt.X;
-                    _dragStartScreenY = pt.Y;
-                    GetWindowRect(hwnd, out RECT wr);
-                    _winStartX = wr.Left;
-                    _winStartY = wr.Top;
-                    SetCapture(hwnd);
-                }
-                else
-                {
-                    float lx = (short)(lParam & 0xFFFF) / _dpiScale;
-                    float ly = (short)((lParam >> 16) & 0xFFFF) / _dpiScale;
-                    if (_widget.OnMouseClick(lx, ly, MouseButton.Left))
+                    float scale = Math.Clamp(Placement.Scale <= 0f ? 1f : Placement.Scale, 0.80f, 1.50f);
+                    float lx = (short)(lParam & 0xFFFF) / (_dpiScale * scale);
+                    float ly = (short)((lParam >> 16) & 0xFFFF) / (_dpiScale * scale);
+
+                    if (!ConfigStore.Current.Locked)
                     {
-                        Invalidate();
+                        Rect gear = GetGearHitRect();
+                        if (lx >= gear.X && lx <= gear.X + gear.Width && ly >= gear.Y && ly <= gear.Y + gear.Height)
+                        {
+                            SettingsRequested?.Invoke(this);
+                            return 0;
+                        }
+
+                        _isDragging = true;
+                        _dragMoved = false;
+                        GetCursorPos(out POINT pt);
+                        _dragStartScreenX = pt.X;
+                        _dragStartScreenY = pt.Y;
+                        GetWindowRect(hwnd, out RECT wr);
+                        _winStartX = wr.Left;
+                        _winStartY = wr.Top;
+                        SetCapture(hwnd);
                     }
+                    else
+                    {
+                        if (_widget.OnMouseClick(lx, ly, MouseButton.Left))
+                        {
+                            Invalidate();
+                        }
+                    }
+                    return 0;
                 }
-                return 0;
 
             case WM_MOUSEMOVE:
                 if (_isDragging)
@@ -342,8 +438,10 @@ public sealed unsafe partial class GlassWindow : IDisposable
                     {
                         int newX = _winStartX + dx;
                         int newY = _winStartY + dy;
+                        Placement.X = newX;
+                        Placement.Y = newY;
                         SetWindowPos(hwnd, 0, newX, newY, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-                        UpdateLogicalBounds(newX, newY, _pixelWidth, _pixelHeight);
+                        UpdateLogicalBounds(newX, newY);
                         _widget.OnDrag(dx, dy);
                     }
                 }
@@ -357,7 +455,7 @@ public sealed unsafe partial class GlassWindow : IDisposable
 
                     if (_dragMoved)
                     {
-                        if (ConfigStore.Current.DockToDesktop)
+                        if (Placement.PinToDesktop && ConfigStore.Current.PinToDesktop)
                         {
                             DesktopHost.SendToDesktopBottom(hwnd);
                         }
@@ -365,8 +463,9 @@ public sealed unsafe partial class GlassWindow : IDisposable
                     }
                     else
                     {
-                        float lx = (short)(lParam & 0xFFFF) / _dpiScale;
-                        float ly = (short)((lParam >> 16) & 0xFFFF) / _dpiScale;
+                        float scale = Math.Clamp(Placement.Scale <= 0f ? 1f : Placement.Scale, 0.80f, 1.50f);
+                        float lx = (short)(lParam & 0xFFFF) / (_dpiScale * scale);
+                        float ly = (short)((lParam >> 16) & 0xFFFF) / (_dpiScale * scale);
                         if (_widget.OnMouseClick(lx, ly, MouseButton.Left))
                         {
                             Invalidate();
@@ -377,8 +476,9 @@ public sealed unsafe partial class GlassWindow : IDisposable
 
             case WM_MBUTTONUP:
                 {
-                    float lx = (short)(lParam & 0xFFFF) / _dpiScale;
-                    float ly = (short)((lParam >> 16) & 0xFFFF) / _dpiScale;
+                    float scale = Math.Clamp(Placement.Scale <= 0f ? 1f : Placement.Scale, 0.80f, 1.50f);
+                    float lx = (short)(lParam & 0xFFFF) / (_dpiScale * scale);
+                    float ly = (short)((lParam >> 16) & 0xFFFF) / (_dpiScale * scale);
                     if (_widget.OnMouseClick(lx, ly, MouseButton.Middle))
                     {
                         Invalidate();
@@ -388,8 +488,9 @@ public sealed unsafe partial class GlassWindow : IDisposable
 
             case WM_RBUTTONUP:
                 {
-                    float lx = (short)(lParam & 0xFFFF) / _dpiScale;
-                    float ly = (short)((lParam >> 16) & 0xFFFF) / _dpiScale;
+                    float scale = Math.Clamp(Placement.Scale <= 0f ? 1f : Placement.Scale, 0.80f, 1.50f);
+                    float lx = (short)(lParam & 0xFFFF) / (_dpiScale * scale);
+                    float ly = (short)((lParam >> 16) & 0xFFFF) / (_dpiScale * scale);
                     if (_widget.OnMouseClick(lx, ly, MouseButton.Right))
                     {
                         Invalidate();
@@ -421,10 +522,10 @@ public sealed unsafe partial class GlassWindow : IDisposable
             var wc = new WNDCLASSEXW
             {
                 cbSize = (uint)sizeof(WNDCLASSEXW),
-                style = 0x0003, // CS_HREDRAW | CS_VREDRAW
+                style = 0x0003,
                 lpfnWndProc = &StaticWndProc,
                 hInstance = GetModuleHandleW(null),
-                hCursor = LoadCursorW(0, (nint)32512), // IDC_ARROW
+                hCursor = LoadCursorW(0, (nint)32512),
                 lpszClassName = classNamePtr
             };
 
@@ -590,6 +691,12 @@ public sealed unsafe partial class GlassWindow : IDisposable
 
     [LibraryImport("user32.dll")]
     private static partial uint GetDpiForWindow(nint hwnd);
+
+    [LibraryImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
+    private static partial nint GetWindowLongPtrW(nint hWnd, int nIndex);
+
+    [LibraryImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
+    private static partial nint SetWindowLongPtrW(nint hWnd, int nIndex, nint dwNewLong);
 
     [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

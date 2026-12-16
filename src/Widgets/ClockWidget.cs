@@ -18,6 +18,7 @@ public sealed class ClockWidget : IWidget
 
     public string Id => "clock";
     public Rect Bounds { get; set; }
+    public WidgetPlacement Placement { get; set; } = new();
 
     public bool Update(double dtSeconds)
     {
@@ -36,7 +37,7 @@ public sealed class ClockWidget : IWidget
         float w = Bounds.Width;
         float h = Bounds.Height;
 
-        gfx.DrawGlassCard(rt, w, h, 18f);
+        gfx.DrawGlassCard(rt, w, h, 18f, Placement.GlassBackground);
 
         DateTime now = DateTime.Now;
         string hourText = _use24Hour

@@ -29,6 +29,7 @@ public sealed class MediaWidget : IWidget
 
     public string Id => "media";
     public Rect Bounds { get; set; }
+    public WidgetPlacement Placement { get; set; } = new();
 
     public MediaWidget(MediaController media, AudioSpectrum spectrum)
     {
@@ -73,7 +74,7 @@ public sealed class MediaWidget : IWidget
         float w = Bounds.Width;
         float h = Bounds.Height;
 
-        gfx.DrawGlassCard(rt, w, h, 18f);
+        gfx.DrawGlassCard(rt, w, h, 18f, Placement.GlassBackground);
 
         MediaSnapshot snap = _media.Current;
         _spectrum.CopyBands(_bands);

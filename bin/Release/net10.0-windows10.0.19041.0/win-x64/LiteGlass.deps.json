@@ -7,7 +7,7 @@
   "targets": {
     ".NETCoreApp,Version=v10.0": {},
     ".NETCoreApp,Version=v10.0/win-x64": {
-      "LiteGlass/1.0.0": {
+      "LiteGlass/1.1.0": {
         "dependencies": {
           "Vortice.Direct2D1": "3.9.0",
           "runtimepack.Microsoft.NETCore.App.Runtime.win-x64": "10.0.16",
@@ -841,7 +841,7 @@
     }
   },
   "libraries": {
-    "LiteGlass/1.0.0": {
+    "LiteGlass/1.1.0": {
       "type": "project",
       "serviceable": false,
       "sha512": ""

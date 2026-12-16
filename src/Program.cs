@@ -15,6 +15,7 @@ internal static unsafe partial class Program
     private const uint WM_APP = 0x8000;
     private const uint WM_TRAYICON = WM_APP + 1;
     private const uint WM_MEDIA_WAKE = WM_APP + 2;
+    private const uint WM_UPDATE_CHECK_DONE = WM_APP + 3;
 
     private const uint WM_NULL = 0x0000;
     private const uint WM_DESTROY = 0x0002;
@@ -44,10 +45,9 @@ internal static unsafe partial class Program
     private const nuint TIMER_AUDIO_WATCH = 2;
     private const nuint TIMER_SPECTRUM = 3;
 
-    private const uint CMD_TOGGLE_CLOCK = 1001;
-    private const uint CMD_TOGGLE_SYSTEM = 1002;
-    private const uint CMD_TOGGLE_MEDIA = 1003;
-    private const uint CMD_TOGGLE_DOCK = 1004;
+    // Tray menu command IDs
+    private const uint CMD_OPEN_GALLERY = 1000;
+    private const uint CMD_TOGGLE_BASE = 1100; // 1100..1106 map to ConfigStore.Registry indices
     private const uint CMD_BLUR_ACRYLIC = 1010;
     private const uint CMD_BLUR_MICA = 1011;
     private const uint CMD_BLUR_NONE = 1012;
@@ -56,7 +56,21 @@ internal static unsafe partial class Program
     private const uint CMD_TOGGLE_DESKTOP_DOCK = 1022;
     private const uint CMD_RESET_LAYOUT = 1030;
     private const uint CMD_OPEN_CONFIG = 1031;
+    private const uint CMD_CHECK_UPDATES = 1040;
     private const uint CMD_EXIT = 1099;
+
+    // Per-widget customization command IDs
+    private const uint WCMD_GLASS_BG = 2001;
+    private const uint WCMD_CLICK_THROUGH = 2002;
+    private const uint WCMD_PIN_DESKTOP = 2003;
+    private const uint WCMD_SCALE_80 = 2010;
+    private const uint WCMD_SCALE_90 = 2011;
+    private const uint WCMD_SCALE_100 = 2012;
+    private const uint WCMD_SCALE_115 = 2013;
+    private const uint WCMD_SCALE_130 = 2014;
+    private const uint WCMD_SCALE_150 = 2015;
+    private const uint WCMD_TOGGLE_ENABLED = 2020;
+    private const uint WCMD_OPEN_GALLERY = 2021;
 
     private static nint _trayHwnd;
     private static nint _trayIcon;
@@ -66,13 +80,16 @@ internal static unsafe partial class Program
     private static HardwareTelemetry? _telemetry;
     private static MediaController? _media;
     private static AudioSpectrum? _spectrum;
+    private static WidgetGalleryWindow? _gallery;
+    private static UpdateManager? _updater;
 
-    private static readonly List<GlassWindow> Windows = new(4);
+    private static readonly List<GlassWindow> Windows = new(8);
+    private static readonly Dictionary<string, GlassWindow> WindowsById = new(StringComparer.Ordinal);
     private static GlassWindow? _mediaWindow;
 
     private static bool _spectrumTimerActive;
     private static bool _pausedForFullscreen;
-    private static double _lastClockTick = Environment.TickCount64 / 1000.0;
+    private static double _lastTickSeconds = Environment.TickCount64 / 1000.0;
 
     [STAThread]
     private static int Main()
@@ -83,7 +100,9 @@ internal static unsafe partial class Program
             return 0;
         }
 
-        ConfigStore.Load();
+        int screenW = Math.Max(800, GetSystemMetrics(SM_CXSCREEN));
+        int screenH = Math.Max(600, GetSystemMetrics(SM_CYSCREEN));
+        ConfigStore.Load(screenW, screenH);
 
         _renderEngine = new RenderEngine();
         _telemetry = new HardwareTelemetry();
@@ -102,6 +121,14 @@ internal static unsafe partial class Program
 
         InitializeWidgets();
 
+        _gallery = new WidgetGalleryWindow(
+            _renderEngine,
+            onToggleWidget: SetWidgetEnabled,
+            onCustomizeWidget: ShowWidgetCustomizationMenu);
+
+        _updater = new UpdateManager(_renderEngine, () => PostQuitMessage(0));
+        _updater.ScheduleStartupCheck(_trayHwnd, WM_UPDATE_CHECK_DONE);
+
         _media.Changed += () =>
         {
             if (_trayHwnd != 0)
@@ -114,11 +141,14 @@ internal static unsafe partial class Program
         SetTimer(_trayHwnd, TIMER_TELEMETRY, 1000, 0);
         SetTimer(_trayHwnd, TIMER_AUDIO_WATCH, 200, 0);
 
-        // Initial paint
+        // Initial paint for enabled widgets
         foreach (GlassWindow gw in Windows)
         {
-            gw.Widget.Update(0);
-            gw.Invalidate();
+            if (gw.IsVisible)
+            {
+                gw.Widget.Update(0);
+                gw.Invalidate();
+            }
         }
 
         // Trim one-time startup pages (COM/PDH initialization) from the working set.
@@ -137,35 +167,24 @@ internal static unsafe partial class Program
 
     private static void InitializeWidgets()
     {
-        int screenW = Math.Max(800, GetSystemMetrics(SM_CXSCREEN));
-        int screenH = Math.Max(600, GetSystemMetrics(SM_CYSCREEN));
-
-        if (ConfigStore.Current.Widgets.Count == 0)
-        {
-            ConfigStore.ResetPositions(screenW, screenH);
-        }
-
-        var clockPlacement = ConfigStore.GetOrCreatePlacement("clock", 36, 36, 340, 148);
-        var systemPlacement = ConfigStore.GetOrCreatePlacement("system", Math.Max(36, screenW - 376), 36, 340, 152);
-        var mediaPlacement = ConfigStore.GetOrCreatePlacement("media", Math.Max(36, screenW - 376), 204, 340, 172);
-        var dockPlacement = ConfigStore.GetOrCreatePlacement("dock", Math.Max(36, (screenW - 460) / 2), Math.Max(36, screenH - 138), 460, 96);
-
-        var clockWindow = CreateWidgetWindow(new ClockWidget(), clockPlacement);
-        var systemWindow = CreateWidgetWindow(new SystemWidget(_telemetry!), systemPlacement);
-        _mediaWindow = CreateWidgetWindow(new MediaWidget(_media!, _spectrum!), mediaPlacement);
-        var dockWindow = CreateWidgetWindow(new DockWidget(), dockPlacement);
-
-        Windows.Add(clockWindow);
-        Windows.Add(systemWindow);
-        Windows.Add(_mediaWindow);
-        Windows.Add(dockWindow);
+        RegisterWidget(new MondClockWidget());
+        RegisterWidget(new EleganceSplitClockWidget());
+        RegisterWidget(new RadialArcClockWidget());
+        RegisterWidget(new WordClockWidget());
+        RegisterWidget(new SystemWidget(_telemetry!));
+        _mediaWindow = RegisterWidget(new MediaWidget(_media!, _spectrum!));
+        RegisterWidget(new DockWidget());
     }
 
-    private static GlassWindow CreateWidgetWindow(IWidget widget, WidgetPlacement placement)
+    private static GlassWindow RegisterWidget(IWidget widget)
     {
+        WidgetPlacement placement = ConfigStore.GetPlacement(widget.Id);
         var window = new GlassWindow(_renderEngine!, widget, placement);
         window.PositionCommitted += OnWidgetPositionCommitted;
-        window.RightClicked += (_, _, _) => ShowContextMenu();
+        window.SettingsRequested += gw => ShowWidgetCustomizationMenu(gw.Widget.Id);
+        window.RightClicked += (gw, _, _) => ShowWidgetCustomizationMenu(gw.Widget.Id);
+        Windows.Add(window);
+        WindowsById[widget.Id] = window;
         return window;
     }
 
@@ -173,11 +192,8 @@ internal static unsafe partial class Program
     {
         if (GetWindowRect(gw.Handle, out RECT rect))
         {
-            var placement = ConfigStore.GetOrCreatePlacement(gw.Widget.Id, rect.Left, rect.Top, rect.Right - rect.Left, rect.Bottom - rect.Top);
-            placement.X = rect.Left;
-            placement.Y = rect.Top;
-            placement.Width = rect.Right - rect.Left;
-            placement.Height = rect.Bottom - rect.Top;
+            gw.Placement.X = rect.Left;
+            gw.Placement.Y = rect.Top;
             ConfigStore.Save();
         }
     }
@@ -202,10 +218,14 @@ internal static unsafe partial class Program
         }
 
         double now = Environment.TickCount64 / 1000.0;
-        double dt = Math.Max(0.01, now - _lastClockTick);
-        _lastClockTick = now;
+        double dt = Math.Max(0.01, now - _lastTickSeconds);
+        _lastTickSeconds = now;
 
-        _telemetry?.Poll();
+        // Only poll system telemetry if SystemWidget is actually enabled
+        if (WindowsById.TryGetValue("system", out GlassWindow? sysWin) && sysWin.IsVisible)
+        {
+            _telemetry?.Poll();
+        }
 
         foreach (GlassWindow gw in Windows)
         {
@@ -238,7 +258,6 @@ internal static unsafe partial class Program
         {
             KillTimer(_trayHwnd, TIMER_SPECTRUM);
             _spectrumTimerActive = false;
-            // Final decay frame
             if (_mediaWindow.Widget.Update(0.033))
             {
                 _mediaWindow.Invalidate();
@@ -259,7 +278,7 @@ internal static unsafe partial class Program
         }
     }
 
-    private static void ShowContextMenu()
+    private static void ShowTrayContextMenu()
     {
         nint menu = CreatePopupMenu();
         if (menu == 0) return;
@@ -268,23 +287,29 @@ internal static unsafe partial class Program
         {
             AppConfig cfg = ConfigStore.Current;
 
-            AppendMenuW(menu, MF_STRING | (IsWidgetVisible("clock") ? MF_CHECKED : MF_UNCHECKED), CMD_TOGGLE_CLOCK, "Clock Widget");
-            AppendMenuW(menu, MF_STRING | (IsWidgetVisible("system") ? MF_CHECKED : MF_UNCHECKED), CMD_TOGGLE_SYSTEM, "System Telemetry Widget");
-            AppendMenuW(menu, MF_STRING | (IsWidgetVisible("media") ? MF_CHECKED : MF_UNCHECKED), CMD_TOGGLE_MEDIA, "Media & Spectrum Widget");
-            AppendMenuW(menu, MF_STRING | (IsWidgetVisible("dock") ? MF_CHECKED : MF_UNCHECKED), CMD_TOGGLE_DOCK, "Drive & App Dock Widget");
+            AppendMenuW(menu, MF_STRING, CMD_OPEN_GALLERY, "Add Widgets (Gallery)...");
             AppendMenuW(menu, MF_SEPARATOR, 0, null);
 
-            AppendMenuW(menu, MF_STRING | (cfg.BlurMode.Equals("Acrylic", StringComparison.OrdinalIgnoreCase) ? MF_CHECKED : MF_UNCHECKED), CMD_BLUR_ACRYLIC, "Blur: Acrylic");
-            AppendMenuW(menu, MF_STRING | (cfg.BlurMode.Equals("Mica", StringComparison.OrdinalIgnoreCase) ? MF_CHECKED : MF_UNCHECKED), CMD_BLUR_MICA, "Blur: Mica");
-            AppendMenuW(menu, MF_STRING | (cfg.BlurMode.Equals("None", StringComparison.OrdinalIgnoreCase) ? MF_CHECKED : MF_UNCHECKED), CMD_BLUR_NONE, "Blur: Clear Glass");
+            for (int i = 0; i < ConfigStore.Registry.Count; i++)
+            {
+                WidgetDescriptor d = ConfigStore.Registry[i];
+                bool enabled = WindowsById.TryGetValue(d.Id, out GlassWindow? gw) && gw.IsVisible;
+                AppendMenuW(menu, MF_STRING | (enabled ? MF_CHECKED : MF_UNCHECKED), CMD_TOGGLE_BASE + (uint)i, d.Title);
+            }
+
+            AppendMenuW(menu, MF_SEPARATOR, 0, null);
+            AppendMenuW(menu, MF_STRING | (cfg.GlassStyle.Equals("Acrylic", StringComparison.OrdinalIgnoreCase) ? MF_CHECKED : MF_UNCHECKED), CMD_BLUR_ACRYLIC, "Blur: Acrylic");
+            AppendMenuW(menu, MF_STRING | (cfg.GlassStyle.Equals("Mica", StringComparison.OrdinalIgnoreCase) ? MF_CHECKED : MF_UNCHECKED), CMD_BLUR_MICA, "Blur: Mica");
+            AppendMenuW(menu, MF_STRING | (cfg.GlassStyle.Equals("None", StringComparison.OrdinalIgnoreCase) ? MF_CHECKED : MF_UNCHECKED), CMD_BLUR_NONE, "Blur: Clear Glass");
             AppendMenuW(menu, MF_SEPARATOR, 0, null);
 
             AppendMenuW(menu, MF_STRING | (cfg.Locked ? MF_CHECKED : MF_UNCHECKED), CMD_TOGGLE_LOCK, "Lock Widget Positions");
             AppendMenuW(menu, MF_STRING | (cfg.AutoPauseFullscreen ? MF_CHECKED : MF_UNCHECKED), CMD_TOGGLE_FULLSCREEN_PAUSE, "Auto-Pause in Fullscreen");
-            AppendMenuW(menu, MF_STRING | (cfg.DockToDesktop ? MF_CHECKED : MF_UNCHECKED), CMD_TOGGLE_DESKTOP_DOCK, "Pin to Desktop Layer (Win+D)");
+            AppendMenuW(menu, MF_STRING | (cfg.PinToDesktop ? MF_CHECKED : MF_UNCHECKED), CMD_TOGGLE_DESKTOP_DOCK, "Pin to Desktop Layer (Win+D)");
             AppendMenuW(menu, MF_STRING, CMD_RESET_LAYOUT, "Reset Default Layout");
-            AppendMenuW(menu, MF_STRING, CMD_OPEN_CONFIG, "Open config.json");
+            AppendMenuW(menu, MF_STRING, CMD_OPEN_CONFIG, "Open liteglass.config.json");
             AppendMenuW(menu, MF_SEPARATOR, 0, null);
+            AppendMenuW(menu, MF_STRING, CMD_CHECK_UPDATES, "Check for Updates");
             AppendMenuW(menu, MF_STRING, CMD_EXIT, "Exit LiteGlass");
 
             GetCursorPos(out POINT pt);
@@ -304,35 +329,116 @@ internal static unsafe partial class Program
         }
     }
 
-    private static bool IsWidgetVisible(string id)
+    private static void ShowWidgetCustomizationMenu(string widgetId)
     {
-        foreach (GlassWindow gw in Windows)
+        if (!WindowsById.TryGetValue(widgetId, out GlassWindow? gw))
         {
-            if (gw.Widget.Id == id)
+            return;
+        }
+
+        nint menu = CreatePopupMenu();
+        if (menu == 0) return;
+
+        try
+        {
+            WidgetPlacement p = gw.Placement;
+            int scalePct = (int)MathF.Round(p.Scale * 100f);
+
+            AppendMenuW(menu, MF_STRING | (p.GlassBackground ? MF_CHECKED : MF_UNCHECKED), WCMD_GLASS_BG, "Glass Background");
+            AppendMenuW(menu, MF_STRING | (p.ClickThrough ? MF_CHECKED : MF_UNCHECKED), WCMD_CLICK_THROUGH, "Click-Through (Ghost Mode)");
+            AppendMenuW(menu, MF_STRING | (p.PinToDesktop ? MF_CHECKED : MF_UNCHECKED), WCMD_PIN_DESKTOP, "Pin to Desktop (Win+D)");
+            AppendMenuW(menu, MF_SEPARATOR, 0, null);
+
+            AppendMenuW(menu, MF_STRING | (scalePct == 80 ? MF_CHECKED : MF_UNCHECKED), WCMD_SCALE_80, "Scale: 80%");
+            AppendMenuW(menu, MF_STRING | (scalePct == 90 ? MF_CHECKED : MF_UNCHECKED), WCMD_SCALE_90, "Scale: 90%");
+            AppendMenuW(menu, MF_STRING | (scalePct == 100 ? MF_CHECKED : MF_UNCHECKED), WCMD_SCALE_100, "Scale: 100%");
+            AppendMenuW(menu, MF_STRING | (scalePct == 115 ? MF_CHECKED : MF_UNCHECKED), WCMD_SCALE_115, "Scale: 115%");
+            AppendMenuW(menu, MF_STRING | (scalePct == 130 ? MF_CHECKED : MF_UNCHECKED), WCMD_SCALE_130, "Scale: 130%");
+            AppendMenuW(menu, MF_STRING | (scalePct == 150 ? MF_CHECKED : MF_UNCHECKED), WCMD_SCALE_150, "Scale: 150%");
+            AppendMenuW(menu, MF_SEPARATOR, 0, null);
+
+            AppendMenuW(menu, MF_STRING, WCMD_TOGGLE_ENABLED, p.Enabled ? "Remove Widget" : "Add to Desktop");
+            AppendMenuW(menu, MF_STRING, WCMD_OPEN_GALLERY, "Add Widgets (Gallery)...");
+
+            GetCursorPos(out POINT pt);
+            SetForegroundWindow(_trayHwnd);
+
+            uint cmd = TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD, pt.X, pt.Y, 0, _trayHwnd, 0);
+            PostMessageW(_trayHwnd, WM_NULL, 0, 0);
+
+            switch (cmd)
             {
-                return gw.IsVisible;
+                case WCMD_GLASS_BG:
+                    p.GlassBackground = !p.GlassBackground;
+                    gw.ApplyPreferences();
+                    ConfigStore.Save();
+                    break;
+
+                case WCMD_CLICK_THROUGH:
+                    p.ClickThrough = !p.ClickThrough;
+                    gw.ApplyPreferences();
+                    ConfigStore.Save();
+                    break;
+
+                case WCMD_PIN_DESKTOP:
+                    p.PinToDesktop = !p.PinToDesktop;
+                    gw.ApplyPreferences();
+                    ConfigStore.Save();
+                    break;
+
+                case WCMD_SCALE_80: SetWidgetScale(gw, 0.80f); break;
+                case WCMD_SCALE_90: SetWidgetScale(gw, 0.90f); break;
+                case WCMD_SCALE_100: SetWidgetScale(gw, 1.00f); break;
+                case WCMD_SCALE_115: SetWidgetScale(gw, 1.15f); break;
+                case WCMD_SCALE_130: SetWidgetScale(gw, 1.30f); break;
+                case WCMD_SCALE_150: SetWidgetScale(gw, 1.50f); break;
+
+                case WCMD_TOGGLE_ENABLED:
+                    bool next = !p.Enabled;
+                    p.Enabled = next;
+                    ConfigStore.Save();
+                    SetWidgetEnabled(widgetId, next);
+                    _gallery?.Invalidate();
+                    break;
+
+                case WCMD_OPEN_GALLERY:
+                    _gallery?.Show();
+                    break;
             }
         }
-        return false;
+        finally
+        {
+            DestroyMenu(menu);
+        }
+    }
+
+    private static void SetWidgetScale(GlassWindow gw, float scale)
+    {
+        gw.Placement.Scale = Math.Clamp(scale, 0.80f, 1.50f);
+        gw.ApplyPreferences();
+        ConfigStore.Save();
     }
 
     private static void HandleMenuCommand(uint cmd)
     {
         AppConfig cfg = ConfigStore.Current;
 
+        if (cmd >= CMD_TOGGLE_BASE && cmd < CMD_TOGGLE_BASE + (uint)ConfigStore.Registry.Count)
+        {
+            WidgetDescriptor d = ConfigStore.Registry[(int)(cmd - CMD_TOGGLE_BASE)];
+            WidgetPlacement p = ConfigStore.GetPlacement(d.Id);
+            bool next = !p.Enabled;
+            p.Enabled = next;
+            ConfigStore.Save();
+            SetWidgetEnabled(d.Id, next);
+            _gallery?.Invalidate();
+            return;
+        }
+
         switch (cmd)
         {
-            case CMD_TOGGLE_CLOCK:
-                ToggleWidget("clock");
-                break;
-            case CMD_TOGGLE_SYSTEM:
-                ToggleWidget("system");
-                break;
-            case CMD_TOGGLE_MEDIA:
-                ToggleWidget("media");
-                break;
-            case CMD_TOGGLE_DOCK:
-                ToggleWidget("dock");
+            case CMD_OPEN_GALLERY:
+                _gallery?.Show();
                 break;
 
             case CMD_BLUR_ACRYLIC:
@@ -348,6 +454,10 @@ internal static unsafe partial class Program
             case CMD_TOGGLE_LOCK:
                 cfg.Locked = !cfg.Locked;
                 ConfigStore.Save();
+                foreach (GlassWindow gw in Windows)
+                {
+                    if (gw.IsVisible) gw.Invalidate();
+                }
                 break;
 
             case CMD_TOGGLE_FULLSCREEN_PAUSE:
@@ -361,11 +471,10 @@ internal static unsafe partial class Program
                 break;
 
             case CMD_TOGGLE_DESKTOP_DOCK:
-                cfg.DockToDesktop = !cfg.DockToDesktop;
+                cfg.PinToDesktop = !cfg.PinToDesktop;
                 foreach (GlassWindow gw in Windows)
                 {
-                    if (cfg.DockToDesktop) DesktopHost.AttachToDesktop(gw.Handle);
-                    else DesktopHost.DetachFromDesktop(gw.Handle);
+                    gw.ApplyPreferences();
                 }
                 ConfigStore.Save();
                 break;
@@ -387,41 +496,44 @@ internal static unsafe partial class Program
                 catch { }
                 break;
 
+            case CMD_CHECK_UPDATES:
+                _updater?.CheckManually(_trayHwnd, WM_UPDATE_CHECK_DONE);
+                break;
+
             case CMD_EXIT:
                 PostQuitMessage(0);
                 break;
         }
     }
 
-    private static void ToggleWidget(string id)
+    private static void SetWidgetEnabled(string id, bool enabled)
     {
-        foreach (GlassWindow gw in Windows)
+        if (!WindowsById.TryGetValue(id, out GlassWindow? gw))
         {
-            if (gw.Widget.Id != id) continue;
+            return;
+        }
 
-            bool next = !gw.IsVisible;
-            gw.SetVisible(next);
-            if (ConfigStore.Current.Widgets.TryGetValue(id, out WidgetPlacement? p))
+        gw.Placement.Enabled = enabled;
+        gw.SetVisible(enabled);
+        if (enabled)
+        {
+            if (id == "system")
             {
-                p.Visible = next;
-                ConfigStore.Save();
+                _telemetry?.Poll();
             }
-            if (next)
-            {
-                gw.Widget.Update(0);
-                gw.Invalidate();
-            }
-            break;
+            gw.ApplyPreferences();
+            gw.Widget.Update(0);
+            gw.Invalidate();
         }
     }
 
     private static void SetBlurMode(string mode)
     {
-        ConfigStore.Current.BlurMode = mode;
+        ConfigStore.Current.GlassStyle = mode;
         ConfigStore.Save();
         foreach (GlassWindow gw in Windows)
         {
-            gw.ConfigureDwmGlass(mode);
+            gw.ApplyPreferences();
         }
     }
 
@@ -433,10 +545,9 @@ internal static unsafe partial class Program
 
         foreach (GlassWindow gw in Windows)
         {
-            if (ConfigStore.Current.Widgets.TryGetValue(gw.Widget.Id, out WidgetPlacement? p))
-            {
-                gw.MoveTo(p.X, p.Y, p.Width, p.Height);
-            }
+            WidgetPlacement p = ConfigStore.GetPlacement(gw.Widget.Id);
+            gw.MoveTo(p.X, p.Y, p.Width, p.Height);
+            gw.ApplyPreferences();
         }
     }
 
@@ -498,7 +609,6 @@ internal static unsafe partial class Program
 
     private static nint CreateGlassTrayIcon()
     {
-        // Generate a crisp 16x16 ARGB glass icon without external .ico files or System.Drawing.
         const int size = 16;
         uint* pixels = stackalloc uint[size * size];
 
@@ -553,12 +663,9 @@ internal static unsafe partial class Program
         if (_taskbarCreatedMsg != 0 && msg == _taskbarCreatedMsg)
         {
             AddTrayIcon();
-            if (ConfigStore.Current.DockToDesktop)
+            foreach (GlassWindow gw in Windows)
             {
-                foreach (GlassWindow gw in Windows)
-                {
-                    DesktopHost.AttachToDesktop(gw.Handle);
-                }
+                gw.ApplyPreferences();
             }
             return 0;
         }
@@ -581,21 +688,37 @@ internal static unsafe partial class Program
                 }
                 return 0;
 
+            case WM_UPDATE_CHECK_DONE:
+                if (wParam == 1)
+                {
+                    _updater?.ShowAvailableToast();
+                }
+                else if (wParam == 2)
+                {
+                    _updater?.ShowInfoToast("LiteGlass is Up to Date", $"You are running the latest version (v{ConfigStore.CurrentVersion}).");
+                }
+                else if (wParam == 3)
+                {
+                    _updater?.ShowInfoToast("Update Check Failed", "Could not reach GitHub Releases. Please try again later.");
+                }
+                return 0;
+
             case WM_TRAYICON:
                 uint mouseMsg = (uint)(lParam & 0xFFFF);
-                if (mouseMsg == WM_RBUTTONUP || mouseMsg == WM_LBUTTONDBLCLK)
+                if (mouseMsg == WM_RBUTTONUP)
                 {
-                    ShowContextMenu();
+                    ShowTrayContextMenu();
+                }
+                else if (mouseMsg == WM_LBUTTONDBLCLK)
+                {
+                    _gallery?.Show();
                 }
                 return 0;
 
             case WM_DISPLAYCHANGE:
-                if (ConfigStore.Current.DockToDesktop)
+                foreach (GlassWindow gw in Windows)
                 {
-                    foreach (GlassWindow gw in Windows)
-                    {
-                        DesktopHost.AttachToDesktop(gw.Handle);
-                    }
+                    gw.ApplyPreferences();
                 }
                 return 0;
 
@@ -622,11 +745,15 @@ internal static unsafe partial class Program
 
         RemoveTrayIcon();
 
+        _updater?.Dispose();
+        _gallery?.Dispose();
+
         foreach (GlassWindow gw in Windows)
         {
             gw.Dispose();
         }
         Windows.Clear();
+        WindowsById.Clear();
 
         _spectrum?.Dispose();
         _media?.Dispose();
@@ -649,20 +776,10 @@ internal static unsafe partial class Program
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct POINT
-    {
-        public int X;
-        public int Y;
-    }
+    private struct POINT { public int X, Y; }
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct RECT
-    {
-        public int Left;
-        public int Top;
-        public int Right;
-        public int Bottom;
-    }
+    private struct RECT { public int Left, Top, Right, Bottom; }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct MSG
@@ -738,18 +855,8 @@ internal static unsafe partial class Program
 
     [LibraryImport("user32.dll", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
     private static partial nint CreateWindowExW(
-        uint dwExStyle,
-        string lpClassName,
-        string lpWindowName,
-        uint dwStyle,
-        int x,
-        int y,
-        int nWidth,
-        int nHeight,
-        nint hWndParent,
-        nint hMenu,
-        nint hInstance,
-        nint lpParam);
+        uint dwExStyle, string lpClassName, string lpWindowName, uint dwStyle,
+        int x, int y, int nWidth, int nHeight, nint hWndParent, nint hMenu, nint hInstance, nint lpParam);
 
     [LibraryImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

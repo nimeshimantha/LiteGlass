@@ -17,10 +17,18 @@ public sealed class RenderEngine : IDisposable
     public IDWriteFactory DWriteFactory { get; }
     public ID2D1StrokeStyle RoundCapStroke { get; }
 
+    public string DisplayFontFamily { get; }
+    public string TextFontFamily { get; }
+    public string MonoFontFamily { get; }
+
     public IDWriteTextFormat ClockLightFormat { get; }
     public IDWriteTextFormat ClockBoldFormat { get; }
     public IDWriteTextFormat ClockSecondFormat { get; }
     public IDWriteTextFormat DateFormat { get; }
+    public IDWriteTextFormat SplitHourFormat { get; }
+    public IDWriteTextFormat SplitMinuteFormat { get; }
+    public IDWriteTextFormat RadialTimeFormat { get; }
+    public IDWriteTextFormat WordClockFormat { get; }
     public IDWriteTextFormat TitleFormat { get; }
     public IDWriteTextFormat BodyFormat { get; }
     public IDWriteTextFormat CaptionFormat { get; }
@@ -28,6 +36,7 @@ public sealed class RenderEngine : IDisposable
     public IDWriteTextFormat MonoFormat { get; }
 
     public Color4 AccentColor { get; private set; }
+    public Color4 TintColor { get; private set; }
     public float GlassTintAlpha { get; private set; }
 
     public RenderEngine()
@@ -43,20 +52,26 @@ public sealed class RenderEngine : IDisposable
             LineJoin = LineJoin.Round
         });
 
-        string displayFont = HasFontFamily("Segoe UI Variable Display") ? "Segoe UI Variable Display" : "Segoe UI";
-        string textFont = HasFontFamily("Segoe UI Variable Text") ? "Segoe UI Variable Text" : "Segoe UI";
-        string monoFont = HasFontFamily("Cascadia Mono") ? "Cascadia Mono" : "Consolas";
+        DisplayFontFamily = HasFontFamily("Segoe UI Variable Display") ? "Segoe UI Variable Display" : "Segoe UI";
+        TextFontFamily = HasFontFamily("Segoe UI Variable Text") ? "Segoe UI Variable Text" : "Segoe UI";
+        MonoFontFamily = HasFontFamily("Cascadia Mono") ? "Cascadia Mono" : "Consolas";
 
-        ClockLightFormat = CreateFormat(displayFont, FontWeight.Light, 56f, TextAlignment.Leading, ParagraphAlignment.Center);
-        ClockBoldFormat = CreateFormat(displayFont, FontWeight.SemiBold, 56f, TextAlignment.Leading, ParagraphAlignment.Center);
-        ClockSecondFormat = CreateFormat(textFont, FontWeight.Medium, 14f, TextAlignment.Leading, ParagraphAlignment.Near);
-        DateFormat = CreateFormat(textFont, FontWeight.Medium, 12.5f, TextAlignment.Leading, ParagraphAlignment.Center);
+        ClockLightFormat = CreateFormat(DisplayFontFamily, FontWeight.Light, 56f, TextAlignment.Leading, ParagraphAlignment.Center);
+        ClockBoldFormat = CreateFormat(DisplayFontFamily, FontWeight.SemiBold, 56f, TextAlignment.Leading, ParagraphAlignment.Center);
+        ClockSecondFormat = CreateFormat(TextFontFamily, FontWeight.Medium, 14f, TextAlignment.Leading, ParagraphAlignment.Near);
+        DateFormat = CreateFormat(TextFontFamily, FontWeight.Medium, 12.5f, TextAlignment.Leading, ParagraphAlignment.Center);
 
-        TitleFormat = CreateFormat(textFont, FontWeight.SemiBold, 13f, TextAlignment.Leading, ParagraphAlignment.Center);
-        BodyFormat = CreateFormat(textFont, FontWeight.Normal, 11.5f, TextAlignment.Leading, ParagraphAlignment.Center);
-        CaptionFormat = CreateFormat(textFont, FontWeight.Medium, 10.5f, TextAlignment.Leading, ParagraphAlignment.Center);
-        MetricFormat = CreateFormat(displayFont, FontWeight.SemiBold, 14f, TextAlignment.Center, ParagraphAlignment.Center);
-        MonoFormat = CreateFormat(monoFont, FontWeight.SemiBold, 11f, TextAlignment.Center, ParagraphAlignment.Center);
+        SplitHourFormat = CreateFormat(DisplayFontFamily, FontWeight.SemiBold, 66f, TextAlignment.Trailing, ParagraphAlignment.Center);
+        SplitMinuteFormat = CreateFormat(DisplayFontFamily, FontWeight.Light, 66f, TextAlignment.Leading, ParagraphAlignment.Center);
+        RadialTimeFormat = CreateFormat(DisplayFontFamily, FontWeight.SemiBold, 30f, TextAlignment.Center, ParagraphAlignment.Center);
+        WordClockFormat = CreateFormat(DisplayFontFamily, FontWeight.SemiBold, 19f, TextAlignment.Center, ParagraphAlignment.Center);
+        WordClockFormat.WordWrapping = WordWrapping.Wrap;
+
+        TitleFormat = CreateFormat(TextFontFamily, FontWeight.SemiBold, 13f, TextAlignment.Leading, ParagraphAlignment.Center);
+        BodyFormat = CreateFormat(TextFontFamily, FontWeight.Normal, 11.5f, TextAlignment.Leading, ParagraphAlignment.Center);
+        CaptionFormat = CreateFormat(TextFontFamily, FontWeight.Medium, 10.5f, TextAlignment.Leading, ParagraphAlignment.Center);
+        MetricFormat = CreateFormat(DisplayFontFamily, FontWeight.SemiBold, 14f, TextAlignment.Center, ParagraphAlignment.Center);
+        MonoFormat = CreateFormat(MonoFontFamily, FontWeight.SemiBold, 11f, TextAlignment.Center, ParagraphAlignment.Center);
 
         ReloadTheme();
     }
@@ -64,7 +79,8 @@ public sealed class RenderEngine : IDisposable
     public void ReloadTheme()
     {
         AccentColor = ParseHexColor(ConfigStore.Current.AccentColorHex, 1f);
-        GlassTintAlpha = ConfigStore.Current.GlassTintAlpha;
+        GlassTintAlpha = Math.Clamp(ConfigStore.Current.Opacity, 0.08f, 0.85f);
+        TintColor = ParseHexColor(ConfigStore.Current.TintHex, GlassTintAlpha);
     }
 
     public ID2D1HwndRenderTarget CreateWindowRenderTarget(nint hwnd, int pixelWidth, int pixelHeight, float dpi)
@@ -89,19 +105,40 @@ public sealed class RenderEngine : IDisposable
         return D2DFactory.CreateHwndRenderTarget(rtProps, hwndProps);
     }
 
-    public void DrawGlassCard(ID2D1RenderTarget rt, float width, float height, float radius = 16f)
+    public void DrawGlassCard(ID2D1RenderTarget rt, float width, float height, float radius = 16f, bool enabled = true)
     {
+        if (!enabled)
+        {
+            return;
+        }
+
         var outer = ToRoundedRect(new Rect(0.5f, 0.5f, Math.Max(1f, width - 1f), Math.Max(1f, height - 1f)), radius);
 
-        using var tintBrush = rt.CreateSolidColorBrush(new Color4(0.08f, 0.10f, 0.14f, GlassTintAlpha));
+        using var tintBrush = rt.CreateSolidColorBrush(TintColor);
         rt.FillRoundedRectangle(outer, tintBrush);
 
-        // Subtle inner top specular rim + glass border
         using var borderBrush = rt.CreateSolidColorBrush(new Color4(1f, 1f, 1f, 0.18f));
         rt.DrawRoundedRectangle(outer, borderBrush, 1f);
 
         using var topHighlight = rt.CreateSolidColorBrush(new Color4(1f, 1f, 1f, 0.24f));
         rt.DrawLine(new Vector2(radius, 1.2f), new Vector2(Math.Max(radius, width - radius), 1.2f), topHighlight, 1f);
+    }
+
+    public void DrawTextWithOptionalShadow(
+        ID2D1RenderTarget rt,
+        string text,
+        IDWriteTextFormat format,
+        Rect rect,
+        ID2D1Brush brush,
+        bool shadow)
+    {
+        if (shadow)
+        {
+            using var shadowBrush = rt.CreateSolidColorBrush(new Color4(0f, 0f, 0f, 0.55f));
+            rt.DrawText(text, format, new Rect(rect.X + 1.2f, rect.Y + 1.4f, rect.Width, rect.Height), shadowBrush, DrawTextOptions.None);
+        }
+
+        rt.DrawText(text, format, rect, brush, DrawTextOptions.None);
     }
 
     public void DrawProgressRing(
@@ -201,7 +238,7 @@ public sealed class RenderEngine : IDisposable
         return new Color4(0.486f, 0.769f, 0.980f, alpha);
     }
 
-    private IDWriteTextFormat CreateFormat(
+    public IDWriteTextFormat CreateFormat(
         string family,
         FontWeight weight,
         float size,
@@ -234,6 +271,10 @@ public sealed class RenderEngine : IDisposable
         ClockBoldFormat.Dispose();
         ClockSecondFormat.Dispose();
         DateFormat.Dispose();
+        SplitHourFormat.Dispose();
+        SplitMinuteFormat.Dispose();
+        RadialTimeFormat.Dispose();
+        WordClockFormat.Dispose();
         TitleFormat.Dispose();
         BodyFormat.Dispose();
         CaptionFormat.Dispose();
